@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sarsıntı-Net & AI Tahliye Asistanı</title>
+  <!-- TensorFlow.js ve COCO-SSD Nesne Tanıma Yapay Zekâ Modelleri -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
+    .container { max-width: 900px; margin: 0 auto; }
+    h1 { color: #38bdf8; text-align: center; font-size: 22px; }
+    .card { background: #1e293b; border-radius: 16px; padding: 16px; margin-bottom: 16px; border: 1px solid #334155; }
+    .btn { background: #0284c7; color: white; border: none; padding: 10px 16px; border-radius: 10px; font-weight: bold; cursor: pointer; margin: 4px; }
+    .btn-danger { background: #e11d48; }
+    .btn-success { background: #059669; }
+    .video-wrap { position: relative; width: 100%; max-width: 500px; margin: 10px auto; }
+    video, canvas#aiCanvas { width: 100%; border-radius: 12px; display: block; }
+    canvas#aiCanvas { position: absolute; top: 0; left: 0; }
+    #mapCanvas { width: 100%; height: 320px; background: #090d16; border: 2px dashed #38bdf8; border-radius: 12px; cursor: crosshair; }
+    .alert-banner { display: none; background: #e11d48; color: white; padding: 16px; border-radius: 12px; text-align: center; font-weight: bold; font-size: 18px; animation: blink 1s infinite; margin-bottom: 16px; }
+    @keyframes blink { 50% { opacity: 0.6; } }
+    .risk-item { background: #334155; padding: 10px; border-radius: 8px; margin-top: 8px; display: flex; justify-content: space-between; align-items: center; }
+    input, select { padding: 8px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: white; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🛡️ Sarsıntı-Net & AI Akıllı Tahliye Asistanı</h1>
+
+    <!-- DEPREM ERKEN UYARI BANNER'I -->
+    <div id="alarmBox" class="alert-banner">
+      🚨 DİKKAT! DEPREM SARSINTISI / ERKEN UYARI ALGILANDI! 🚨<br/>
+      <span style="font-size:14px;">Yeşil kaçış rotasını takip edin veya güvenli alana çök-kapan-tutun yapın!</span>
+    </div>
+
+    <!-- 1. BÖLÜM: YAPAY ZEKÂ KAMERA İLE RİSKLİ EŞYA TESPİTİ -->
+    <div class="card">
+      <h3>1. Yapay Zekâ ile Oda ve Eşya Risk Analizi</h3>
+      <p style="font-size:13px; color:#94a3b8;">Kamerayı odaya tutun; yapay zekâ devrilebilecek eşyaları (dolap, TV, masa, kitaplık vb.) tespit etsin.</p>
+      <button class="btn" onclick="kamerayiBaslat()">📷 Kamerayı Aç ve Tara</button>
+      <button class="btn btn-danger" onclick="simuleDeprem()">⚠️ Deprem Alarmını Test Et</button>
+
+      <div class="video-wrap">
+        <video id="webcam" autoplay muted playsinline></video>
+        <canvas id="aiCanvas"></canvas>
+      </div>
+
+      <div id="detectedList"></div>
+    </div>
+
+    <!-- 2. BÖLÜM: ODA ADLANDIRMA VE ACİL KAÇIŞ HARİTASI -->
+    <div class="card">
+      <h3>2. Oda Haritalandırma ve Acil Kaçış Planı</h3>
+      <p style="font-size:13px; color:#94a3b8;">Harita üzerine tıklayarak odaları yerleştirin, adlandırın ve çıkış kapısını işaretleyin.</p>
+      
+      <div style="margin-bottom:10px;">
+        <input type="text" id="roomName" placeholder="Oda Adı (Örn: Sınıf, Salon)" />
+        <select id="nodeType">
+          <option value="room">🟦 Oda Ekle</option>
+          <option value="danger">🟥 Sabitlenmemiş Eşya (Risk)</option>
+          <option value="exit">🟩 Acil Çıkış Kapısı</option>
+        </select>
+        <button class="btn btn-success" onclick="rotaCiz()">🧭 En Güvenli Kaçış Rotasını Çiz</button>
+        <button class="btn btn-danger" onclick="haritayiTemizle()">🗑️ Temizle</button>
+      </div>
+
+      <canvas id="mapCanvas" width="800" height="320"></canvas>
+    </div>
+  </div>
+
+  <script>
+    let model = null;
+    const video = document.getElementById('webcam');
+    const aiCanvas = document.getElementById('aiCanvas');
+    const aiCtx = aiCanvas.getContext('2d');
+    const detectedObjects = new Set();
+
+    // Yapay Zekâ Modelini Yükle
+    cocoSsd.load().then(loadedModel => {
+      model = loadedModel;
+      console.log("AI Modeli Hazır!");
+    });
+
+    async function kamerayiBaslat() {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      video.srcObject = stream;
+      video.onloadedmetadata = () => {
+        aiCanvas.width = video.videoWidth;
+        aiCanvas.height = video.videoHeight;
+        nesneTespitDongusu();
+      };
+    }
+
+    // Türkçe Nesne Sözlüğü
+    const trSozluk = {
+      "tv": "Televizyon (Sabitleme Gerekli)",
+      "book": "Kitaplık / Raf",
+      "chair": "Sandalye (Kaçış Yolu Engeli Olabilir)",
+      "couch": "Koltuk (Yanı Yaşam Üçgeni Olabilir)",
+      "bed": "Yatak (Yanı Yaşam Üçgeni Olabilir)",
+      "dining table": "Masa (Altı/Yanı Korunaklı Alan)",
+      "refrigerator": "Buzdolabı / Büyük Dolap (Devrilme Riski!)",
+      "potted plant": "Saksı (Yüksekteyse Düşebilir)"
+    };
+
+    async function nesneTespitDongusu() {
+      if (model && video.readyState === 4) {
+        const predictions = await model.detect(video);
+        aiCtx.clearRect(0, 0, aiCanvas.width, aiCanvas.height);
+
+        predictions.forEach(pred => {
+          if (pred.score > 0.55) {
+            const [x, y, w, h] = pred.bbox;
+            const trAd = trSozluk[pred.class] || pred.class;
+
+            // Kutu çiz
+            aiCtx.strokeStyle = "#f43f5e";
+            aiCtx.lineWidth = 3;
+            aiCtx.strokeRect(x, y, w, h);
+
+            aiCtx.fillStyle = "#f43f5e";
+            aiCtx.font = "16px sans-serif";
+            aiCtx.fillText(trAd, x, y > 20 ? y - 6 : y + 18);
+
+            if (!detectedObjects.has(trAd)) {
+              detectedObjects.add(trAd);
+              listeyeEkle(trAd);
+            }
+          }
+        });
+      }
+      requestAnimationFrame(nesneTespitDongusu);
+    }
+
+    function listeyeEkle(nesneAdi) {
+      const listDiv = document.getElementById('detectedList');
+      const item = document.createElement('div');
+      item.className = 'risk-item';
+      item.innerHTML = `
+        <span>⚠️ <strong>${nesneAdi}</strong> tespit edildi.</span>
+        <button class="btn btn-success" style="padding:5px 10px; font-size:12px;" onclick="this.parentElement.style.background='#064e3b'; this.innerText='✓ Sabitlendi'">Sabitlendi Olarak İşaretle</button>
+      `;
+      listDiv.appendChild(item);
+    }
+
+    // --- HARİTA VE ACİL KAÇIŞ ROTASI ÇİZİMİ ---
+    const mapCanvas = document.getElementById('mapCanvas');
+    const mapCtx = mapCanvas.getContext('2d');
+    let nodes = [];
+
+    mapCanvas.addEventListener('click', (e) => {
+      const rect = mapCanvas.getBoundingClientRect();
+      const x = (e.clientX - rect.left) * (mapCanvas.width / rect.width);
+      const y = (e.clientY - rect.top) * (mapCanvas.height / rect.height);
+      const type = document.getElementById('nodeType').value;
+      const name = document.getElementById('roomName').value || (type === 'exit' ? 'ACİL ÇIKIŞ' : type === 'danger' ? 'RİSKLİ EŞYA' : 'Oda ' + (nodes.length + 1));
+
+      nodes.push({ x, y, type, name });
+      haritayiCiz();
+    });
+
+    function haritayiCiz() {
+      mapCtx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+
+      // Odaları çizgilerle birbirine bağla
+      const rooms = nodes.filter(n => n.type === 'room');
+      mapCtx.strokeStyle = "#475569";
+      mapCtx.lineWidth = 4;
+      for (let i = 0; i < rooms.length - 1; i++) {
+        mapCtx.beginPath();
+        mapCtx.moveTo(rooms[i].x, rooms[i].y);
+        mapCtx.lineTo(rooms[i + 1].x, rooms[i + 1].y);
+        mapCtx.stroke();
+      }
+
+      // Noktaları çiz
+      nodes.forEach(n => {
+        mapCtx.fillStyle = n.type === 'exit' ? '#10b981' : n.type === 'danger' ? '#f43f5e' : '#38bdf8';
+        mapCtx.beginPath();
+        mapCtx.arc(n.x, n.y, 16, 0, Math.PI * 2);
+        mapCtx.fill();
+
+        mapCtx.fillStyle = "#ffffff";
+        mapCtx.font = "bold 13px sans-serif";
+        mapCtx.fillText(n.name, n.x - 25, n.y - 22);
+      });
+    }
+
+    function rotaCiz() {
+      const rooms = nodes.filter(n => n.type === 'room');
+      const exitNode = nodes.find(n => n.type === 'exit');
+      if (rooms.length === 0 || !exitNode) {
+        alert("Lütfen haritaya en az bir Oda ve bir Acil Çıkış Kapısı ekleyin!");
+        return;
+      }
+
+      haritayiCiz();
+      mapCtx.strokeStyle = "#10b981";
+      mapCtx.lineWidth = 6;
+      mapCtx.setLineDash([10, 6]);
+      mapCtx.beginPath();
+      mapCtx.moveTo(rooms[0].x, rooms[0].y);
+      rooms.forEach(r => mapCtx.lineTo(r.x, r.y));
+      mapCtx.lineTo(exitNode.x, exitNode.y);
+      mapCtx.stroke();
+      mapCtx.setLineDash([]);
+    }
+
+    function haritayiTemizle() {
+      nodes = [];
+      mapCtx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+    }
+
+    function simuleDeprem() {
+      const alarm = document.getElementById('alarmBox');
+      alarm.style.display = 'block';
+      rotaCiz();
+      setTimeout(() => { alarm.style.display = 'none'; }, 8000);
+    }
+  </script>
+</body>
+</html>
